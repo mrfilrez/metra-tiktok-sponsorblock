@@ -23,6 +23,29 @@ import java.util.Random;
 public class AdMatcherTest {
     private static final int SR = Landmarks.SAMPLE_RATE;
 
+    @Test public void sharedModeDoesNotChangeStrictness() {
+        for (AdMatcher.Strictness level : AdMatcher.Strictness.values()) {
+            for (int flags : new int[]{0, 1, 8, 9}) {
+                assertEquals(level, AdScanner.strictnessAt(32 + level.ordinal() * 2 + flags));
+            }
+        }
+    }
+
+    @Test public void localModeKeepsSubmittedMarksAndExcludesDownloadedOnes() {
+        AdSegment own = new AdSegment(1, "own", 0, 1000, "video",
+                new int[]{7}, new int[]{0}, 100, true, 0, 0);
+        own.sharedServerId = "a";
+        AdSegment remote = new AdSegment(2, "remote", 0, 1000, null,
+                new int[]{9}, new int[]{0}, 100, true, 0, 0);
+        remote.sharedServerId = "b";
+        List<AdSegment> marks = java.util.Arrays.asList(own, remote);
+        AdMatcher.Index local = AdMatcher.Index.build(marks, false);
+        assertEquals(1, local.segments.length);
+        assertEquals(own, local.segments[0]);
+        assertEquals(-1, local.first(9));
+        assertEquals(2, AdMatcher.Index.build(marks, true).segments.length);
+    }
+
     private static short[] melody(long seed, int seconds, double gain) {
         Random random = new Random(seed);
         int n = seconds * SR;

@@ -151,10 +151,21 @@ final class AdScanner {
         }
     }
 
-    /** Cache generation token combining segment-list generation, strictness, and retimed setting. */
+    // Low four bits: retiming, two strictness bits, local-only mode.
+    private static final int LOCAL_ONLY = 8;
+
+    static AdMatcher.Strictness strictnessAt(int stamp) {
+        return AdMatcher.Strictness.values()[(stamp & 6) >>> 1];
+    }
+
+    private static AdMatcher.Index indexAt(int stamp) {
+        return AdSegmentStore.indexAt(stamp / 16, (stamp & LOCAL_ONLY) == 0);
+    }
+
     static int stamp() {
         int config = AdMatcher.Strictness.of(Settings.AD_SKIP_STRICTNESS.get()).ordinal() * 2
-                + (Settings.AD_SKIP_RETIMED.get() ? 1 : 0);
+                + (Settings.AD_SKIP_RETIMED.get() ? 1 : 0)
+                + (Settings.AD_SKIP_SHARED_DB.get() ? 0 : LOCAL_ONLY);
         return AdSegmentStore.generation() * 16 + config;
     }
 
@@ -162,7 +173,7 @@ final class AdScanner {
     static void recordMarked(String aid, AdSegment segment, long startMs, long endMs, int votes,
             long videoDurationMs, int generation) {
         if (aid == null || segment == null || endMs <= startMs) return;
-        AdMatcher.Index index = AdSegmentStore.indexAt(generation / 16);
+        AdMatcher.Index index = indexAt(generation);
         if (index == null || !java.util.Arrays.asList(index.segments).contains(segment)) return;
         synchronized (LOCK) {
             if (generation != stamp()) return;
@@ -311,9 +322,9 @@ final class AdScanner {
         Object aweme = job.aweme.get();
         int generation = job.generation;
         if (aweme == null || job.cancel.get() || !AdSkip.active()) return;
-        AdMatcher.Index index = AdSegmentStore.indexAt(generation / 16);
+        AdMatcher.Index index = indexAt(generation);
         if (index == null || index.isEmpty()) return;
-        AdMatcher.Strictness strictness = AdMatcher.Strictness.values()[(generation % 16) / 2];
+        AdMatcher.Strictness strictness = strictnessAt(generation);
         boolean retimed = (generation & 1) != 0;
         long started = System.nanoTime();
         long queuedMs = (started - job.queuedAt) / 1_000_000L;
@@ -351,6 +362,12 @@ final class AdScanner {
             if (l != null) l.scanned(job.aid, result);
             Utils.runOnMainThread(AdSkipBar::refresh);
             persist();
+            // Snapshot entries contain no audio. Keep only the first complete local match.
+            for (AdMatcher.Match match : matches) {
+                if (match.partial || job.cancel.get() || AdPreview.lookup(context, match.segment).isFile()) continue;
+                AdPreview.write(context, match.segment,
+                        AdPreview.wav(pcm.samples, pcm.length, match.startMs, match.endMs), false);
+            }
         } catch (Throwable failure) {
             if (job.cancel.get()) {
                 AdSkipLog.add(job.aid, "scan stopped, the feed moved on, elapsed "
@@ -468,7 +485,7 @@ final class AdScanner {
         try {
             JSONObject all = new JSONObject(new String(readFile(file), StandardCharsets.UTF_8));
             int generation = stamp();
-            AdMatcher.Index index = AdSegmentStore.indexAt(generation / 16);
+            AdMatcher.Index index = indexAt(generation);
             if (index == null) return;
             String fingerprint = fingerprint(index, generation);
             Map<Long, AdSegment> segments = new java.util.HashMap<>();
@@ -525,7 +542,7 @@ final class AdScanner {
         Context context = Utils.getContext();
         if (context == null) return;
         int generation = stamp();
-        AdMatcher.Index index = AdSegmentStore.indexAt(generation / 16);
+        AdMatcher.Index index = indexAt(generation);
         if (index == null) return;
         String fingerprint = fingerprint(index, generation);
         try {

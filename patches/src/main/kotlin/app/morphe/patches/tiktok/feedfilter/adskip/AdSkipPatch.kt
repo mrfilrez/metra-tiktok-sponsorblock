@@ -4,7 +4,7 @@
  */
 package app.morphe.patches.tiktok.feedfilter.adskip
 
-import app.morphe.patcher.Fingerprint
+import app.morphe.patches.tiktok.interaction.blockauthor.PlayerProgressAidFingerprint
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patches.shared.compat.AppCompatibilities
@@ -23,15 +23,6 @@ import app.morphe.util.addInstruction
 private const val AD_SKIP = "Lapp/morphe/extension/tiktok/adskip/AdSkip;"
 private const val SHARE_MARK_AD = "Lapp/morphe/extension/tiktok/share/ShareMarkAd;"
 private const val VIDEO_ITEM_PARAMS = "Lcom/ss/android/ugc/aweme/feed/model/VideoItemParams;"
-
-/** PlayerController's progress callback: p1 the video id, p2 and p4 the wide position and length. */
-private object AdSkipProgressFingerprint : Fingerprint(
-    returnType = "V",
-    parameters = listOf("Ljava/lang/String;", "J", "J"),
-    custom = { method, classDef ->
-        method.name == "onPlayProgressChange" && classDef.endsWith("/PlayerController;")
-    },
-)
 
 @Suppress("unused")
 val adSkipPatch = bytecodePatch(
@@ -57,7 +48,7 @@ val adSkipPatch = bytecodePatch(
         }
 
         // Each tick of the playing video, where a found ad is skipped.
-        AdSkipProgressFingerprint.method.addInstruction(
+        PlayerProgressAidFingerprint.method.addInstruction(
             0,
             "invoke-static/range { p0 .. p5 }, $AD_SKIP->onProgress(Ljava/lang/Object;Ljava/lang/String;JJ)V",
         )

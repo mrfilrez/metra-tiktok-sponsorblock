@@ -96,6 +96,10 @@ final class AdSegmentEditor {
     private boolean prepared;
     private long durationMs;
     private Landmarks.Print print;
+    private AdAudioSource.Pcm decoded;
+    private List<AdInsertionDetector.Cut> suggestions;
+    private int nextSuggestion;
+    private AdSkipUi.IconChip detectButton;
     private long stopAt = -1;
     private long returnTo;
     private long pendingSeek = -1;
@@ -307,6 +311,10 @@ final class AdSegmentEditor {
         zoomButton.setOnClickListener(v -> range.zoom(!range.zoomed()));
         play.addView(zoomButton, new LinearLayout.LayoutParams(dp(BUTTON_DP), dp(BUTTON_DP)));
         controls.addView(play);
+        detectButton = new AdSkipUi.IconChip(c, false);
+        detectButton.set(AdIcons.Icon.GRAPHIC_EQ, L10n.t("Find insertion (2–10 s)"));
+        detectButton.setOnClickListener(v -> suggest());
+        controls.addView(detectButton, new LinearLayout.LayoutParams(-1, dp(40)));
 
         // Name.
         nameField = new EditText(c);
@@ -657,10 +665,14 @@ final class AdSegmentEditor {
                 if (cancel.get()) return;
                 float[] envelope = envelope(pcm);
                 Landmarks.Print full = Landmarks.compute(pcm.samples, pcm.length);
+                List<AdInsertionDetector.Cut> cuts = AdInsertionDetector.find(pcm.samples, pcm.length);
                 long audioMs = pcm.durationMs();
                 main.post(() -> {
                     if (cancel.get()) return;
                     print = full;
+                    decoded = pcm;
+                    suggestions = cuts;
+                    nextSuggestion = 0;
                     preparePlayers(audioMs);
                     range.setEnvelope(envelope);
                     updateSound();
@@ -983,6 +995,28 @@ final class AdSegmentEditor {
         flash(AdIcons.Icon.PLAY);
     }
 
+    private void suggest() {
+        if (!prepared || suggestions == null) return;
+        for (int i = 0; i < suggestions.size(); i++) {
+            AdInsertionDetector.Cut cut = suggestions.get(nextSuggestion);
+            nextSuggestion = (nextSuggestion + 1) % suggestions.size();
+            if (cut.endMs > durationMs) continue;
+            pause();
+            stopAt = -1;
+            range.setRange(cut.startMs, cut.endMs);
+            range.zoom(true);
+            changed = true;
+            updateLabels();
+            seek(cut.startMs);
+            if (suggestions.size() > 1) {
+                detectButton.set(AdIcons.Icon.GRAPHIC_EQ, L10n.t("Next insertion") + " · "
+                        + (nextSuggestion == 0 ? suggestions.size() : nextSuggestion) + "/" + suggestions.size());
+            }
+            return;
+        }
+        Utils.showToastShort(L10n.t("No clear sound change found"));
+    }
+
     private void playSelection() {
         if (!prepared) return;
         if (isPlaying() && stopAt >= 0) {
@@ -1055,6 +1089,9 @@ final class AdSegmentEditor {
         pause();
 
         AdSegment segment = AdSegmentStore.add(name, e - s, aid, cut);
+        byte[] preview = AdPreview.wav(decoded.samples, decoded.length, s, e);
+        android.content.Context previewContext = activity.getApplicationContext();
+        Utils.runOnBackgroundThread(() -> AdPreview.write(previewContext, segment, preview, true));
         // If the user chose to share, submit to the shared base.
         if (app.morphe.extension.tiktok.settings.Settings.AD_SKIP_SHARED_DB.get()
                 && app.morphe.extension.tiktok.settings.Settings.AD_SKIP_SHARE_AUTO.get()) {
@@ -1099,6 +1136,7 @@ final class AdSegmentEditor {
             focusRoot.getViewTreeObserver().removeOnWindowFocusChangeListener(focusListener);
         }
         focusListener = null;
+        decoded = null;
         cancel.set(true);
         main.removeCallbacksAndMessages(null);
         for (MediaPlayer player : new MediaPlayer[]{picture, sound}) {

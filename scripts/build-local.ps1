@@ -1,5 +1,5 @@
 # Local build without GitHub Packages access.
-# Requires morphe-patcher 2.0.0 and morphe-patches-gradle-plugin 1.3.4 in ~/.m2
+# Requires morphe-patcher 2.8.2 and morphe-patches-gradle-plugin 2.1.2 in ~/.m2
 # (publishToMavenLocal from C:\Users\MidTano\Documents\morphe-src\*).
 # The settings plugin calls .get() on GITHUB_ACTOR/GITHUB_TOKEN, so they must be set;
 # placeholder values are fine because everything resolves from mavenLocal and public repos.

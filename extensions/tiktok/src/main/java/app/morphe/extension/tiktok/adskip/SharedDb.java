@@ -197,6 +197,16 @@ public final class SharedDb {
     private static void download(SharedPreferences prefs) throws IOException {
         // Load the local list first: recovering a lost one resets the cursor read below.
         AdSegmentStore.load();
+        // Older clients discarded server numbers. Recover them once from a snapshot.
+        if (!prefs.getBoolean("publication_backfill", false)) {
+            for (AdSegment s : AdSegmentStore.all()) {
+                if (!AdSegmentStore.isSharedOnly(s) && s.sharedServerId != null && AdPublication.read(s).number == 0) {
+                    forgetSyncProgress();
+                    break;
+                }
+            }
+            prefs.edit().putBoolean("publication_backfill", true).apply();
+        }
         int added = 0;
         boolean more = true;
         // A snapshot is built once a night, so after one the changes since then are asked for
@@ -342,11 +352,16 @@ public final class SharedDb {
         try {
             body = payload(segment);
         } catch (IllegalStateException failure) {
+            new AdPublication(AdPublication.State.FAILED, 0).save(segment);
             Logger.printException(() -> "Ad skip: could not encode a segment for the shared base", failure);
             return;
         }
         // Persist before starting a request so process termination cannot lose the submission.
-        enqueue(context, body);
+        new AdPublication(AdPublication.State.QUEUED, 0).save(segment);
+        if (!enqueue(context, body)) {
+            new AdPublication(AdPublication.State.FAILED, 0).save(segment);
+            return;
+        }
         Utils.runOnOwnThread("metra-adskip-submit", () -> {
             synchronized (QUEUE_SEND_LOCK) {
                 try {
@@ -355,6 +370,7 @@ public final class SharedDb {
                     }
                     Reply reply = post("/v1/segments", body);
                     if (!retryable(reply.code)) {
+                        recordResponse(segment, reply);
                         synchronized (QUEUE_LOCK) {
                             List<byte[]> entries = readQueue(context);
                             for (int i = 0; i < entries.size(); i++) {
@@ -362,11 +378,6 @@ public final class SharedDb {
                             }
                             writeQueue(context, entries);
                         }
-                    }
-                    if (reply.code == 200 || reply.code == 201) {
-                        String id = reply.json == null ? null : reply.json.optString("id", null);
-                        if (id != null) AdSegmentStore.linkShared(segment.id, SHARED_PREFIX + id.replace("-", ""));
-                        // Server statistics stay cached until the next daily refresh.
                     }
                     AdSkipLog.add(segment.sourceAid, "shared base: sent, HTTP " + reply.code);
                 } catch (Throwable failure) {
@@ -376,14 +387,52 @@ public final class SharedDb {
         });
     }
 
-    private static void enqueue(Context context, byte[] payload) {
+    private static void recordResponse(AdSegment segment, Reply reply) {
+        if (segment == null) return;
+        JSONObject json = reply.json;
+        if (reply.code == 200 || reply.code == 201) {
+            String id = json == null ? "" : json.optString("id", "").replace("-", "");
+            if (!id.matches("[0-9a-fA-F]{32}")) {
+                new AdPublication(AdPublication.State.UNKNOWN, 0).save(segment);
+                return;
+            }
+            AdSegmentStore.linkShared(segment.id, SHARED_PREFIX + id.toLowerCase(Locale.ROOT));
+        }
+        AdPublication.response(reply.code, json != null && json.optBoolean("pending"),
+                json != null && json.optBoolean("duplicate"), json == null ? 0 : json.optInt("num")).save(segment);
+    }
+
+    // Match old queue entries by immutable fields, even after a rename.
+    private static AdSegment queuedOwner(byte[] body) {
+        try {
+            JSONObject json = new JSONObject(new String(body, StandardCharsets.UTF_8));
+            String source = json.optString("source_aid", "");
+            AdSegment fallback = null;
+            for (AdSegment s : AdSegmentStore.all()) {
+                if (AdSegmentStore.isSharedOnly(s) || !source.equals(s.sourceAid)
+                        || s.durationMs != json.optLong("duration_ms")) continue;
+                JSONObject local = new JSONObject(new String(payload(s), StandardCharsets.UTF_8));
+                if (!local.getString("hashes_b64").equals(json.getString("hashes_b64"))
+                        || !local.getString("times_b64").equals(json.getString("times_b64"))) continue;
+                if (AdPublication.read(s).state == AdPublication.State.QUEUED) return s;
+                if (s.sharedServerId == null) fallback = s;
+            }
+            return fallback;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static boolean enqueue(Context context, byte[] payload) {
         synchronized (QUEUE_LOCK) {
             try {
                 List<byte[]> entries = readQueue(context);
                 entries.add(payload);
                 writeQueue(context, entries);
+                return true;
             } catch (IOException failure) {
                 Logger.printException(() -> "Ad skip: could not queue a segment", failure);
+                return false;
             }
         }
     }
@@ -452,8 +501,13 @@ public final class SharedDb {
                 if (entries.isEmpty()) return;
                 entry = entries.get(0);
             }
+            AdSegment owner = queuedOwner(entry);
+            if (owner != null && AdPublication.read(owner).state == AdPublication.State.LOCAL) {
+                new AdPublication(AdPublication.State.QUEUED, 0).save(owner);
+            }
             Reply reply = post("/v1/segments", entry);
             if (retryable(reply.code)) return; // Do not hammer a daily or burst limit.
+            recordResponse(owner, reply);
             synchronized (QUEUE_LOCK) {
                 List<byte[]> entries = readQueue(context);
                 entries.remove(0); // Enqueues can only append while this request is in flight.

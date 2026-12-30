@@ -1,27 +1,29 @@
 # Как установить Metra с SponsorBlock для TikTok
 
+> В исходниках цель обновлена до **48.1.3**. Удалённый источник устанавливает опубликованный пакет. Версию APK выбирайте по подсказке Manager. Перед удалением приложения экспортируйте свои отметки.
+
 Нужен телефон на Android 8 или новее, около 1 ГБ свободного места и 10 минут.
 
 ## 1. Установите Morphe Manager
 
-Скачайте последний `.apk` со страницы [релизов Morphe Manager](https://github.com/MorpheApp/morphe-manager/releases) и установите. Нужна версия 2.0.0 или новее. Android спросит разрешение на установку из браузера — разрешите.
+Скачайте последний `.apk` со страницы [релизов Morphe Manager](https://github.com/MorpheApp/morphe-manager/releases) и установите. Нужна версия 2.10.2 или новее. Android спросит разрешение на установку из браузера — разрешите.
 
 ## 2. Добавьте источник патчей
 
 Откройте на телефоне ссылку и подтвердите в Morphe:
 
-**[Добавить Metra с SponsorBlock для TikTok](https://morphe.software/add-source?github=MidTano%2Fmetra-tiktok-sponsorblock)**
+**[Добавить Metra с SponsorBlock для TikTok](https://morphe.software/add-source?github=mrfilrez%2Fmetra-tiktok-sponsorblock)**
 
-Если ссылка не открыла Morphe: в Morphe откройте источники патчей, нажмите **+**, выберите **Remote** и вставьте `https://github.com/MidTano/metra-tiktok-sponsorblock`.
+Если ссылка не открыла Morphe: в Morphe откройте источники патчей, нажмите **+**, выберите **Remote** и вставьте `https://github.com/mrfilrez/metra-tiktok-sponsorblock`.
 
-## 3. Удалите обычный TikTok
+## 3. Подготовьте обновление
 
-Пропатченное приложение подписано по-другому, поэтому поверх TikTok из Play Маркета оно не встанет. Сначала удалите TikTok. Аккаунт никуда не денется, просто войдёте заново.
+Если TikTok уже собран через Morphe, экспортируйте отметки и сохраните ключ подписи Manager. Для обновления поверх установленной версии используйте тот же ключ и имя пакета. Отключите старый источник для TikTok и выберите только Metra + AdSkip (mrfilrez).
 
 ## 4. Пропатчите TikTok
 
-1. В Morphe нажмите **TikTok**. Если спросит, какой источник использовать, выберите **Metra with SponsorBlock for TikTok**.
-2. Morphe покажет нужную версию TikTok (сейчас **47.4.3**). Нажмите **Yes, help me find an APK** и перейдите на APKMirror.
+1. В Morphe нажмите **TikTok**. Если спросит, какой источник использовать, выберите **Metra + AdSkip (mrfilrez)**.
+2. Morphe покажет нужную версию TikTok. Нажмите **Yes, help me find an APK** и перейдите на APKMirror.
 3. Скачайте именно эту версию (файл `.apk`, не новее). **Не устанавливайте его.** Вернитесь в Morphe.
 4. Нажмите **Open APK file** и выберите скачанный файл в папке **Загрузки**.
 5. Подождите несколько минут, пока идёт патч. Если телефон любит выгружать приложения, не сворачивайте Morphe.
@@ -45,4 +47,4 @@ Morphe сообщит о новой версии патча. Нажмите **Up
 - **Файл не выбирается**: перенесите APK из «Загрузок» в корень внутренней памяти и попробуйте снова.
 - **Патч обрывается на середине**: разрешите Morphe работать без ограничений батареи (настройки Morphe → Patcher → Battery optimization).
 
-Об ошибках пишите в [Issues](https://github.com/MidTano/metra-tiktok-sponsorblock/issues) и прикладывайте журнал патча.
+Об ошибках пишите в [Issues](https://github.com/mrfilrez/metra-tiktok-sponsorblock/issues) и прикладывайте журнал патча.

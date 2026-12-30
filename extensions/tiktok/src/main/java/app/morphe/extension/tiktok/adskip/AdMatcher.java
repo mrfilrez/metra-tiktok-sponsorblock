@@ -86,9 +86,14 @@ final class AdMatcher {
         }
 
         static Index build(List<AdSegment> all) {
+            return build(all, true);
+        }
+
+        static Index build(List<AdSegment> all, boolean includeShared) {
             List<AdSegment> used = new ArrayList<>();
             int total = 0;
             for (AdSegment segment : all) {
+                if (!includeShared && AdSegmentStore.isSharedOnly(segment)) continue;
                 if (!segment.enabled || segment.hashes.length == 0) continue;
                 if (SharedDb.myVote(segment.sharedServerId) < 0) continue;
                 if (used.size() >= 0xFFFF) break;
@@ -112,7 +117,7 @@ final class AdMatcher {
                 }
             }
             Arrays.sort(entries, 0, k);
-            return new Index(used.toArray(new AdSegment[0]), Arrays.copyOf(entries, k));
+            return new Index(used.toArray(new AdSegment[0]), k == entries.length ? entries : Arrays.copyOf(entries, k));
         }
 
         boolean isEmpty() {

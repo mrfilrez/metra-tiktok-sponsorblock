@@ -34,6 +34,14 @@ final class AdSegmentList {
     private final Dialog dialog;
     private LinearLayout list;
     private boolean logOpen;
+    private final java.util.Map<String, Runnable> publicationRows = new java.util.HashMap<>();
+    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener statusListener = (prefs, key) -> {
+        Runnable update = publicationRows.get(key);
+        if (update != null) update.run();
+    };
+    private android.media.MediaPlayer player;
+    private ImageView playing;
+    private AdSegment playingSegment;
 
     private AdSegmentList(Activity activity) {
         this.activity = activity;
@@ -70,6 +78,12 @@ final class AdSegmentList {
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
         AdSkipUi.padForSystemBars(root);
 
+        android.content.SharedPreferences prefs = AdSkipPrefs.get();
+        if (prefs != null) prefs.registerOnSharedPreferenceChangeListener(statusListener);
+        dialog.setOnDismissListener(d -> {
+            if (prefs != null) prefs.unregisterOnSharedPreferenceChangeListener(statusListener);
+            stopPreview();
+        });
         dialog.setContentView(root);
         Window window = dialog.getWindow();
         if (window != null) {
@@ -83,7 +97,9 @@ final class AdSegmentList {
     }
 
     private void refresh() {
+        stopPreview();
         Context c = activity;
+        publicationRows.clear();
         list.removeAllViews();
         List<AdSegment> segments = AdSegmentStore.all();
 
@@ -131,6 +147,7 @@ final class AdSegmentList {
                     L10n.t("Remove every marked ad from this phone"), AdSkipUi.accent());
             clear.setOnClickListener(v -> confirm(L10n.t("Delete every marked ad?"), () -> {
                 AdSegmentStore.clear();
+                AdPreview.clear(activity);
                 AdScanner.clearAll();
                 refresh();
             }));
@@ -374,18 +391,45 @@ final class AdSegmentList {
         glyphParams.rightMargin = dp(12);
         card.addView(glyph, glyphParams);
         paintGlyph(glyph, segment.enabled && !down);
+        glyph.setFocusable(true);
+        glyph.setOnClickListener(v -> togglePreview(segment, glyph));
 
         LinearLayout text = new LinearLayout(c);
         text.setOrientation(LinearLayout.VERTICAL);
         TextView name = AdSkipUi.text(c, segment.name, 15, segment.enabled ? AdSkipUi.text() : AdSkipUi.text_2(), true);
         name.setMaxLines(2);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        text.addView(name);
+        if (AdSegmentStore.isSharedOnly(segment)) {
+            text.addView(name);
+        } else {
+            LinearLayout title = new LinearLayout(c);
+            title.setGravity(Gravity.CENTER_VERTICAL);
+            title.addView(name, new LinearLayout.LayoutParams(0, -2, 1f));
+            TextView number = AdSkipUi.text(c, "", 13, AdSkipUi.text_2(), true);
+            number.setPadding(dp(4), 0, 0, 0);
+            title.addView(number);
+            text.addView(title);
+            TextView status = AdSkipUi.text(c, "", 12, AdSkipUi.text_2(), true);
+            text.addView(status);
+            Runnable update = () -> {
+                AdPublication publication = AdPublication.read(segment);
+                number.setText(publication.number > 0 ? AdSegmentStore.sharedName(publication.number) : "");
+                number.setVisibility(publication.number > 0 ? View.VISIBLE : View.GONE);
+                status.setText(L10n.t(publication.state.label));
+                switch (publication.state) {
+                    case PUBLIC: status.setTextColor(AdSkipUi.good()); break;
+                    case REJECTED: case FAILED: case HIDDEN: status.setTextColor(AdSkipUi.warn()); break;
+                    default: status.setTextColor(AdSkipUi.text_2());
+                }
+            };
+            publicationRows.put(AdPublication.key(segment), update);
+            update.run();
+        }
         String details = L10n.f("%1$s s · skipped %2$s times · %3$s",
                 AdSkipUi.seconds(segment.durationMs), String.valueOf(segment.skips),
                 DateFormat.getDateInstance(DateFormat.SHORT).format(new Date(segment.createdAt)));
         TextView detailsView = AdSkipUi.text(c, details, 12, AdSkipUi.text_2(), false);
-        if (segment.sharedServerId != null) {
+        if (AdSegmentStore.isSharedOnly(segment)) {
             detailsView.setCompoundDrawablesRelative(AdIcons.of(c, AdIcons.Icon.CLOUD, AdSkipUi.good(), 14), null, null, null);
             detailsView.setCompoundDrawablePadding(dp(6));
             card.setContentDescription(L10n.t("In the shared base"));
@@ -424,9 +468,53 @@ final class AdSegmentList {
         return card;
     }
 
-    /** The card's waveform sign: green while the ad is skipped, grey while it is not. */
+    private void togglePreview(AdSegment segment, ImageView glyph) {
+        boolean stop = playing == glyph;
+        stopPreview();
+        if (stop) return;
+        java.io.File clip = AdPreview.lookup(activity, segment);
+        if (!clip.isFile()) {
+            Utils.showToastLong(L10n.t("Audio will be available after a full match in a video"));
+            return;
+        }
+        player = new android.media.MediaPlayer();
+        playing = glyph;
+        playingSegment = segment;
+        paintGlyph(glyph, true);
+        try {
+            player.setDataSource(clip.getAbsolutePath());
+            player.setOnPreparedListener(p -> { if (player == p) p.start(); });
+            player.setOnCompletionListener(p -> { if (player == p) stopPreview(); });
+            player.setOnErrorListener((p, what, extra) -> {
+                if (p == player) previewFailed();
+                return true;
+            });
+            player.prepareAsync();
+        } catch (Exception failure) {
+            previewFailed();
+        }
+    }
+
+    private void previewFailed() {
+        stopPreview();
+        Utils.showToastShort(L10n.t("Could not play this clip"));
+    }
+
+    private void stopPreview() {
+        if (player == null) return;
+        android.media.MediaPlayer old = player;
+        player = null;
+        old.release();
+        ImageView glyph = playing;
+        playing = null;
+        paintGlyph(glyph, playingSegment.enabled && SharedDb.myVote(playingSegment.sharedServerId) >= 0);
+        playingSegment = null;
+    }
+
     private void paintGlyph(ImageView glyph, boolean on) {
-        glyph.setImageDrawable(AdIcons.of(activity, AdIcons.Icon.GRAPHIC_EQ, on ? AdSkipUi.good() : AdSkipUi.text_2(), 20));
+        glyph.setContentDescription(L10n.t(playing == glyph ? "Stop preview" : "Play ad"));
+        glyph.setImageDrawable(AdIcons.of(activity, playing == glyph ? AdIcons.Icon.PAUSE : AdIcons.Icon.PLAY,
+                on ? AdSkipUi.good() : AdSkipUi.text_2(), 20));
     }
 
     private void menu(AdSegment segment) {
@@ -437,6 +525,7 @@ final class AdSegmentList {
                     if (which == 0) rename(segment);
                     else confirm(L10n.f("Delete \"%1$s\"?", segment.name), () -> {
                         AdSegmentStore.remove(segment.id);
+                        AdPreview.remove(activity, segment);
                         refresh();
                     });
                 })

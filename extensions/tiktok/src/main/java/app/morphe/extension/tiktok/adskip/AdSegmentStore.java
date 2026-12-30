@@ -5,6 +5,7 @@
 package app.morphe.extension.tiktok.adskip;
 
 import android.content.Context;
+import app.morphe.extension.tiktok.settings.Settings;
 import android.util.AtomicFile;
 
 import app.morphe.extension.shared.Logger;
@@ -23,7 +24,7 @@ import java.util.List;
 
 /**
  * Persistent binary store of marked ad segments ({@code metra_ad_segments.bin}).
- * Rebuilds the immutable {@link AdMatcher.Index} atomically on each change.
+ * Invalidates the matching index on changes and rebuilds it on demand.
  */
 final class AdSegmentStore {
     private static final int MAGIC = 0x4D414453; // "MADS"
@@ -32,7 +33,8 @@ final class AdSegmentStore {
 
     private static final Object LOCK = new Object();
     private static List<AdSegment> segments;
-    private static volatile AdMatcher.Index index;
+    private static AdMatcher.Index index;
+    private static boolean indexedShared;
     private static volatile int generation;
 
     private AdSegmentStore() {}
@@ -71,19 +73,26 @@ final class AdSegmentStore {
     }
 
     static AdMatcher.Index index() {
-        AdMatcher.Index current = index;
-        if (current != null) return current;
         synchronized (LOCK) {
             ensureLoaded();
-            return index;
+            return indexFor(Settings.AD_SKIP_SHARED_DB.get());
         }
     }
 
-    static AdMatcher.Index indexAt(int expectedGeneration) {
+    static AdMatcher.Index indexAt(int expectedGeneration, boolean includeShared) {
         synchronized (LOCK) {
             ensureLoaded();
-            return generation == expectedGeneration ? index : null;
+            return generation == expectedGeneration ? indexFor(includeShared) : null;
         }
+    }
+
+    // Called under LOCK. Build lazily so a settings toggle doesn't sort hashes on the UI thread.
+    private static AdMatcher.Index indexFor(boolean includeShared) {
+        if (index == null || indexedShared != includeShared) {
+            index = AdMatcher.Index.build(segments, includeShared);
+            indexedShared = includeShared;
+        }
+        return index;
     }
 
     static int generation() {
@@ -137,6 +146,7 @@ final class AdSegmentStore {
             ensureLoaded();
             for (int i = 0; i < segments.size(); i++) {
                 if (segments.get(i).id == id) {
+                    AdPublication.forget(segments.get(i));
                     segments.remove(i);
                     break;
                 }
@@ -233,6 +243,9 @@ final class AdSegmentStore {
                         }
                     }
                 }
+                if (known != null && !isSharedOnly(known)) {
+                    AdPublication.read(known).synced(entry.hidden, entry.number).save(known);
+                }
                 if (entry.hidden) {
                     if (known == null) continue;
                     if (isSharedOnly(known)) segments.remove(known);
@@ -303,7 +316,7 @@ final class AdSegmentStore {
         synchronized (LOCK) {
             ensureLoaded();
             generation++;
-            index = AdMatcher.Index.build(segments);
+            index = null;
         }
     }
 
@@ -352,6 +365,7 @@ final class AdSegmentStore {
     static void clear() {
         synchronized (LOCK) {
             ensureLoaded();
+            for (AdSegment s : segments) if (!isSharedOnly(s)) AdPublication.forget(s);
             segments.clear();
             changed();
         }
@@ -387,7 +401,7 @@ final class AdSegmentStore {
 
     private static void changed() {
         generation++;
-        index = AdMatcher.Index.build(segments);
+        index = null;
         save();
     }
 
@@ -438,7 +452,7 @@ final class AdSegmentStore {
             }
         }
         if (dropSharedCopies()) save();
-        index = AdMatcher.Index.build(segments);
+        index = null;
     }
 
     private static volatile boolean saveFailed;

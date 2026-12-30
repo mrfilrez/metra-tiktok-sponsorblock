@@ -231,6 +231,7 @@ public final class AdSkip {
     }
 
     private static boolean eligible(AdMatcher.Match match) {
+        if (!Settings.AD_SKIP_SHARED_DB.get() && AdSegmentStore.isSharedOnly(match.segment)) return false;
         if (!AdSkipPlayback.canSkip(match.segment.enabled, SharedDb.myVote(match.segment.sharedServerId))) return false;
         return videoSession == null || !videoSession.allows(match.segment.id, match.startMs, match.endMs);
     }
