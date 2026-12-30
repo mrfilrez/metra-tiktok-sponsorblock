@@ -11,6 +11,8 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.SurfaceTexture;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaPlayer;
 import android.os.Build;
@@ -99,6 +101,7 @@ final class AdSegmentEditor {
     private AdAudioSource.Pcm decoded;
     private List<AdInsertionDetector.Cut> suggestions;
     private int nextSuggestion;
+    private int selectionRevision;
     private AdSkipUi.IconChip detectButton;
     private long stopAt = -1;
     private long returnTo;
@@ -219,7 +222,10 @@ final class AdSegmentEditor {
         range.setListener(new SegmentRangeView.Listener() {
             @Override
             public void rangeChanged(long startMs, long endMs, boolean fromUser, boolean dragging) {
-                if (fromUser) changed = true;
+                if (fromUser) {
+                    changed = true;
+                    selectionRevision++;
+                }
                 updateLabels();
                 if (!dragging) stopAt = -1;
             }
@@ -664,14 +670,13 @@ final class AdSegmentEditor {
                 AdAudioSource.Pcm pcm = AdAudioSource.decode(soundSource, Landmarks.SAMPLE_RATE, MAX_LOAD_MS, cancel);
                 if (cancel.get()) return;
                 float[] envelope = envelope(pcm);
-                Landmarks.Print full = Landmarks.compute(pcm.samples, pcm.length);
-                List<AdInsertionDetector.Cut> cuts = AdInsertionDetector.find(pcm.samples, pcm.length);
+                Landmarks.Print full = Landmarks.compute(pcm.samples, pcm.length, cancel);
                 long audioMs = pcm.durationMs();
                 main.post(() -> {
                     if (cancel.get()) return;
                     print = full;
                     decoded = pcm;
-                    suggestions = cuts;
+                    suggestions = null;
                     nextSuggestion = 0;
                     preparePlayers(audioMs);
                     range.setEnvelope(envelope);
@@ -683,6 +688,7 @@ final class AdSegmentEditor {
                     if (!cancel.get()) range.setThumbs(thumbs);
                 });
             } catch (Throwable failure) {
+                if (cancel.get()) return;
                 Logger.printException(() -> "Ad skip: the editor could not load the video", failure);
                 main.post(() -> {
                     if (cancel.get()) return;
@@ -735,6 +741,36 @@ final class AdSegmentEditor {
         }
         for (int i = 0; i < n; i++) values[i] = (float) Math.sqrt(values[i] / max);
         return values;
+    }
+
+    /** Read only sample metadata from the editor's existing download, on its worker thread. */
+    @Nullable
+    private AdInsertionDetector.VideoActivity videoActivity(File file, int audioSamples) {
+        if (Build.VERSION.SDK_INT < 28) return null;
+        MediaExtractor extractor = null;
+        try {
+            extractor = new MediaExtractor();
+            extractor.setDataSource(file.getAbsolutePath());
+            for (int track = 0; track < extractor.getTrackCount(); track++) {
+                String mime = extractor.getTrackFormat(track).getString(MediaFormat.KEY_MIME);
+                if (mime == null || !mime.startsWith("video/")) continue;
+                extractor.selectTrack(track);
+                AdInsertionDetector.VideoActivity activity = new AdInsertionDetector.VideoActivity(audioSamples);
+                long limitUs = audioSamples * 1_000_000L / Landmarks.SAMPLE_RATE;
+                while (!cancel.get()) {
+                    long time = extractor.getSampleTime();
+                    if (time < 0 || time > limitUs + 1_000_000L) break;
+                    activity.add(time, extractor.getSampleSize());
+                    if (!extractor.advance()) break;
+                }
+                return activity;
+            }
+        } catch (RuntimeException | java.io.IOException unavailable) {
+            Logger.printDebug(() -> "Ad skip: using audio only for insertion suggestions");
+        } finally {
+            if (extractor != null) extractor.release();
+        }
+        return null;
     }
 
     private Bitmap[] thumbs(File file) {
@@ -996,7 +1032,52 @@ final class AdSegmentEditor {
     }
 
     private void suggest() {
-        if (!prepared || suggestions == null) return;
+        if (!prepared || decoded == null || cancel.get() || !detectButton.isEnabled()) return;
+        if (suggestions != null) {
+            showSuggestion();
+            return;
+        }
+        // Don't spend CPU reading the video track or ranking cuts unless the user asks.
+        AdAudioSource.Pcm pcm = decoded;
+        File video = pictureFile;
+        int revision = selectionRevision;
+        AdSkipUi.enable(detectButton, false);
+        detectButton.set(AdIcons.Icon.GRAPHIC_EQ, L10n.t("Finding insertions…"));
+        boolean started = Utils.runOnBackgroundThread(() -> {
+            try {
+                if (cancel.get()) return;
+                AdInsertionDetector.VideoActivity activity = videoActivity(video, pcm.length);
+                List<AdInsertionDetector.Cut> cuts = AdInsertionDetector.find(pcm.samples, pcm.length, activity, cancel);
+                main.post(() -> {
+                    if (cancel.get() || decoded != pcm) return;
+                    suggestions = cuts;
+                    resetDetectButton();
+                    // Keep any newer manual adjustment. The next tap uses the cached results.
+                    if (selectionRevision == revision) showSuggestion();
+                });
+            } catch (RuntimeException failure) {
+                if (cancel.get()) return;
+                Logger.printException(() -> "Ad skip: insertion search failed", failure);
+                main.post(() -> {
+                    if (cancel.get() || decoded != pcm) return;
+                    detectionFailed();
+                });
+            }
+        });
+        if (!started) detectionFailed();
+    }
+
+    private void detectionFailed() {
+        resetDetectButton();
+        Utils.showToastShort(L10n.t("Could not find insertions. Try again."));
+    }
+
+    private void resetDetectButton() {
+        AdSkipUi.enable(detectButton, true);
+        detectButton.set(AdIcons.Icon.GRAPHIC_EQ, L10n.t("Find insertion (2–10 s)"));
+    }
+
+    private void showSuggestion() {
         for (int i = 0; i < suggestions.size(); i++) {
             AdInsertionDetector.Cut cut = suggestions.get(nextSuggestion);
             nextSuggestion = (nextSuggestion + 1) % suggestions.size();
@@ -1055,6 +1136,7 @@ final class AdSegmentEditor {
         long s = range.start(), e = range.end();
         if (start) s = Math.max(Math.max(0, e - MAX_LENGTH_MS), Math.min(ms, e - MIN_LENGTH_MS));
         else e = Math.min(Math.min(durationMs, s + MAX_LENGTH_MS), Math.max(ms, s + MIN_LENGTH_MS));
+        selectionRevision++;
         range.setRange(s, e);
         range.reveal(start ? s : e);
         changed = true;

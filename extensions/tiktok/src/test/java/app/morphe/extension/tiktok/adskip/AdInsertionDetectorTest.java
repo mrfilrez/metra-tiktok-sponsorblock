@@ -30,6 +30,51 @@ public class AdInsertionDetectorTest {
         assertTrue(AdInsertionDetector.find(new short[40000], 40000).isEmpty());
     }
 
+    private static AdInsertionDetector.VideoActivity overlay(int length, int from, int to) {
+        AdInsertionDetector.VideoActivity video = new AdInsertionDetector.VideoActivity(length);
+        // Non-monotone sample delivery, three frames per 100 ms.
+        for (int ms = 0; ms < length / 8; ms += 100) {
+            int size = ms >= from && ms < to ? 350 : 3500;
+            video.add(ms * 1000L, size);
+            video.add(ms * 1000L + 66000, size);
+            video.add(ms * 1000L + 33000, size);
+        }
+        return video;
+    }
+
+    @Test public void overlayAloneCannotTriggerSuggestion() {
+        short[] pcm = signal(0, 0);
+        assertTrue(AdInsertionDetector.find(pcm, pcm.length, overlay(pcm.length, 7100, 11800)).isEmpty());
+    }
+
+    @Test public void pairedEditsFavorTheCompleteClipOverAnEarlierAudioChange() {
+        short[] pcm = signal(2100, 5200);
+        short[] other = signal(11100, 15600);
+        System.arraycopy(other, 80000, pcm, 80000, 80000);
+        // A brief return to the background sound inside the insert isn't the exit.
+        System.arraycopy(pcm, 0, pcm, 13200 * 8, 300 * 8);
+        AdInsertionDetector.Cut first = AdInsertionDetector.find(pcm, pcm.length,
+                overlay(pcm.length, 11100, 15600)).get(0);
+        assertEquals(11100, first.startMs, 100);
+        assertEquals(15600, first.endMs, 100);
+    }
+
+    @Test public void missingVideoSamplesFallBackToSound() {
+        short[] pcm = signal(3800, 7600);
+        AdInsertionDetector.VideoActivity video = new AdInsertionDetector.VideoActivity(pcm.length);
+        video.add(-1, 100);
+        video.add(0, 900);
+        video.add(Long.MAX_VALUE, 800);
+        AdInsertionDetector.Cut cut = AdInsertionDetector.find(pcm, pcm.length, video).get(0);
+        assertEquals(3800, cut.startMs, 100);
+        assertEquals(7600, cut.endMs, 100);
+    }
+
+    @Test(expected = java.util.concurrent.CancellationException.class)
+    public void closedEditorCancelsQueuedSearch() {
+        AdInsertionDetector.find(new short[8000], 8000, null, new java.util.concurrent.atomic.AtomicBoolean(true));
+    }
+
     @Test public void previewContainsOnlySelectedSamples() {
         short[] pcm = signal(2000, 4200);
         byte[] data = AdPreview.wav(pcm, pcm.length, 2000, 4200);

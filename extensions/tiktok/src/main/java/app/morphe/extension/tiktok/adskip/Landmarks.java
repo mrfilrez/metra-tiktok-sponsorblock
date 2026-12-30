@@ -115,7 +115,11 @@ final class Landmarks {
 
     /** A marked ad's landmarks: sparse, the format stored and shared. */
     static Print compute(short[] pcm, int length) {
-        return compute(pcm, length, TIME_RADIUS, FREQ_RADIUS, ABOVE_MEAN_DB, MAX_PEAKS_PER_SECOND, 1, FAN_OUT, null);
+        return compute(pcm, length, null);
+    }
+
+    static Print compute(short[] pcm, int length, AtomicBoolean cancel) {
+        return compute(pcm, length, TIME_RADIUS, FREQ_RADIUS, ABOVE_MEAN_DB, MAX_PEAKS_PER_SECOND, 1, FAN_OUT, cancel);
     }
 
     /** A video's landmarks, to look for ads in: dense, so an ad under music is still found. */
