@@ -75,6 +75,54 @@ public class AdInsertionDetectorTest {
         AdInsertionDetector.find(new short[8000], 8000, null, new java.util.concurrent.atomic.AtomicBoolean(true));
     }
 
+    /**
+     * Mimic a banner shown over a longer part of the video than the audible ad.
+     * The narration changes at the banner boundaries too, then a distinctly
+     * louder and different spoken passage has a short quiet tail.
+     */
+    private static short[] nestedSpeech() {
+        short[] pcm = new short[24 * 8000];
+        java.util.Random random = new java.util.Random(17);
+        for (int i = 0; i < pcm.length; i++) {
+            double t = i / 8000.0;
+            int hz = t < 7 || t >= 16 ? 240 : t < 10 ? 330 : t < 14.3 ? 650 : 330;
+            double env = 0.65 + 0.35 * Math.sin(2 * Math.PI * 3 * t);
+            double amp = t >= 10 && t < 14.3 ? 6500 : 4000;
+            double x = amp * env * (Math.sin(2*Math.PI*hz*t) + 0.4*Math.sin(4*Math.PI*hz*t))
+                    + 110 * (random.nextDouble() - 0.5);
+            if (t >= 14.0 && t < 14.28) x = 0;
+            if (t >= 9.86 && t < 10.0) x *= 0.05;
+            pcm[i] = (short) x;
+        }
+        return pcm;
+    }
+
+    @Test public void longOverlayDoesNotDefineTheAudibleAdBoundaries() {
+        short[] pcm = nestedSpeech();
+        java.util.List<AdInsertionDetector.Cut> cuts = AdInsertionDetector.find(pcm, pcm.length,
+                overlay(pcm.length, 7000, 16000));
+        assertEquals(10000, cuts.get(0).startMs, 200);
+        assertEquals(14300, cuts.get(0).endMs, 200);
+        assertTrue(cuts.size() >= 2);
+        assertTrue(cuts.get(1).endMs - cuts.get(1).startMs > 8000);
+    }
+
+    @Test public void distinctSpeechAndQuietTailWorkWithoutVideo() {
+        short[] pcm = nestedSpeech();
+        AdInsertionDetector.Cut first = AdInsertionDetector.find(pcm, pcm.length).get(0);
+        assertEquals(10000, first.startMs, 200);
+        assertEquals(14300, first.endMs, 200);
+        first = AdInsertionDetector.find(pcm, pcm.length, null, 12000, null).get(0);
+        assertEquals(10000, first.startMs, 200);
+        assertEquals(14300, first.endMs, 200);
+    }
+
+    @Test public void playheadAloneCannotInventAnAd() {
+        short[] pcm = signal(0, 0);
+        assertTrue(AdInsertionDetector.find(pcm, pcm.length, null, 10000, null).isEmpty());
+        assertTrue(AdInsertionDetector.find(new short[80000], 80000, null, 4000, null).isEmpty());
+    }
+
     @Test public void previewContainsOnlySelectedSamples() {
         short[] pcm = signal(2000, 4200);
         byte[] data = AdPreview.wav(pcm, pcm.length, 2000, 4200);

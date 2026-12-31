@@ -1047,7 +1047,7 @@ final class AdSegmentEditor {
             try {
                 if (cancel.get()) return;
                 AdInsertionDetector.VideoActivity activity = videoActivity(video, pcm.length);
-                List<AdInsertionDetector.Cut> cuts = AdInsertionDetector.find(pcm.samples, pcm.length, activity, cancel);
+                List<AdInsertionDetector.Cut> cuts = AdInsertionDetector.find(pcm.samples, pcm.length, activity, initialPositionMs, cancel);
                 main.post(() -> {
                     if (cancel.get() || decoded != pcm) return;
                     suggestions = cuts;
