@@ -225,14 +225,16 @@ final class AdInsertionDetector {
         }
         if (inner != null) {
             // Preserve materially different boundary proposals, but not tiny
-            // variations that would waste one of the three editor choices.
+            // variations that would waste an editor choice.
             for (int i = best.size() - 1; i >= 0; i--) {
                 Cut c = best.get(i);
                 if (Math.abs(c.startMs - inner.startMs) < 350
                         && Math.abs(c.endMs - inner.endMs) < 350) best.remove(i);
             }
             best.add(0, inner);
-            if (best.size() > 3) best.remove(best.size() - 1);
+            // Keep the three baseline suggestions as fallbacks: a spectral hit
+            // can be a normal scene cut and should not hide the actual ad.
+            if (best.size() > 4) best.remove(best.size() - 1);
         }
         return best;
     }
